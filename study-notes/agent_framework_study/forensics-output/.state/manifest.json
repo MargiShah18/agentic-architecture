@@ -1,0 +1,16 @@
+{
+  "frameworks": {
+    "hermes-agent": {
+      "status": "completed",
+      "path": "repos/hermes-agent"
+    },
+    "openclaw": {
+      "status": "completed",
+      "path": "repos/openclaw"
+    },
+    "paperclip": {
+      "status": "completed",
+      "path": "repos/paperclip"
+    }
+  }
+}
