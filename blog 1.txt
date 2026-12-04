@@ -1,0 +1,79 @@
+Here's What Nobody's Explaining. Spending a Week Inside OpenClaw's Architecture. 
+Margi Shah
+@MargiShah_18
+·
+Mar 30
+·
+
+Everyone is calling openClaw as “Claude with hands.” It is really fun framing but what’s actually happening underneath is really worth understanding.
+OpenClaw is Not a Chatbot
+In the chatbot, you talk, it answers and the session ends. OpenClaw does actually the opposite. It runs as a persistent background process on your machine, hooks into every messaging app you are already using, like WhatsApp, Telegram, Slack, Discord, iMessage, and it will actually do things for example reading your email, running your shell company. commands, managing your calendar, browsing the web, filing a complaint with your insurance company.
+The growth of OpenClaw is really absurd. It has 247,000+ GitHub stars in just 60 days and also became most starred project. Jensen Hong called it “probably the single most important release of software, probably ever” as the at the Morgan Stanley TMT conference in March 2026. Sam Altman liked it enough to hire its creator, Peter Steinberger, straight into OpenAI.
+OpenClaw was initially named as ClaudeBot on November 24th, 2025, built by developer Peter Steinberger. They faced trademark issues with Anthropic so they named it as Moltbot  and eventually named it open claw in January 2026.
+The Stack
+OpenClaw is a Node.js application which is written in TypeScript. One can install it as an npm package:
+npm install -g openclaw@latest
+openclaw onboard --install-daemon
+You need to have your own LLM API key. Claude, GPT, DeepSeek, or a local model through Ollama works well. OpenClaw doesn’t have its own brain. It’s a framework : the model you plug in is the brain.
+The Real Brain: Pi Packages
+OpenClaw’s actual reasoning capability comes from a separate SDK called Pi :  specifically pi-coding-agent, pi-ai, pi-agent-core, and pi-tui . Pi is the reasoning engine. It takes a task and figures out what steps are needed. OpenClaw is actually the layer around Pi which handles messaging channels, routing, memory and scheduling.
+Pi sessions are stored as JSONL files with a tree structure, where each message has an id and parentId linking back to its parent. It wraps Pi's SessionManager with its own guardSessionManager() for safety around tool results.
+So in short OpenClaw is the body. Pi is the brain. The LLM is the thing that runs inside that brain.
+The Four-Layer Architecture
+Here’s how everything fits together.
+I/P ──► Gateway ──► Agent 1
+                ──► Agent 2
+                ──► Agent 3
+Layer 1: The Channels (Listen)
+OpenClaw connects to messaging platforms through dedicated adapters. WhatsApp uses QR code pairing through Baileys library, Telegram Slack telegrams, Discord, iMessage, signal and others each have their own adapters. Every adapter normalizes incoming messages into a standard format and then passes foward. Platform- specific things like message size limits, mark formats, authentication flows, all are handled.
+The idea is you message it from WhatsApp at 9am and from Slack at 3pm, and it’s the same agent, same context, same memory.
+Layer 2: The Gateway (The Central Nervous System)
+The Gateway is a WebSocket server running on your local machine. It is the control plane for sessions, routing, channels, and events.
+It is not just the router but also handles five types of inputs :
+Messages from humans : you writing something in Telegram, WhatsApp, etc.
+Heartbeats from a timer : the system waking itself up on a schedule, unprompted
+Cron jobs : tasks that fire at specific configured times
+Internal state change hooks : events triggered when something inside the system changes (Gateway starts, an agent finishes, a /stop command runs)
+Webhooks from external systems : events fired when something outside changes (an email arrives, a Jira ticket updates)
+An email hits your inbox, Gmail fires a webhook, the Gateway picks it up, and an agent starts handling it without you doing anything.
+The Gateway also provides a web dashboard which has real time conversation monitoring, skill management, session control. 
+Layer 3: The Agent Runtime (Do)
+When the Gateway decides something needs to be done, it will ask for agent runtime. So this is where Pi lives, where LLM gets the work done.
+The Runtime will run an agentic loop. The model receives a prompt assembled from the message, context, skills, memory, and system prompt. It decides what to do, calls a tool, gets the result, and decides what to do next. It will keep going until the task is done.
+Interestingly, OpenClaw does not inject every skill into every prompt. It selectively loads only the skills relevant to the current turn. This helps keeping the prompt lean and stops the model from halucinating
+The skills are the Markdown files. A SKILL.md with YAML frontmatter declaring the skill's name, triggers, and required permissions, followed by the actual instructions.
+Layer 4: Memory (Remember)
+Memory is local and persistent Markdown files on your machine,
+Two files matter most:
+SOUL.md : This is the agent’s core personality and behavioral rules like “Be professional. Don’t delete files without asking. Send me morning briefings at 7:30 AM.” Read on every session start.
+MEMORY.md : This is the agent’s running diary. It contains facts about you, your projects, your preferences. It remembers that you hate pie charts.
+Hooks interact with memory too. When a state change fires, the hook can save context, run setup tasks, or modify state before the agent takes over. This gives the agent continuity across days.
+The Heartbeat: The Feature That Changes Things
+Most agents are reactive. User prompts and they respond. OpenClaw has a timer.
+Every 30 minutes (or any interval user configure), a heartbeat fires. After that interval the agent will wake up, will run a user defined prompt like “check my inbox,” “view my calendar,” “look for overdue tasks” and reports back.
+For example:
+At 9:00am every day: check my email, flag anything urgent
+Every Monday at 3pm: review my calendar, remind me of conflicts
+There’s something genuinely unsettling about agents running at 3am while nobody’s watching. But that’s also exactly why people are using OpenClaw to negotiate car prices and fight insurance companies over email — the agent can stay in a multi-day conversation without you babysitting it.
+It is honestly so fascinating to see agents running at 3 a.m. without you monitoring it.
+The Event Queue
+Last part architecture is an event queue that ties everything together:
+Event fires → enters queue → agent processes → action executed
+The key insight is that everything is an event. A timer firing at 9am is an event. A Gmail webhook is an event. You typing in Telegram is an event. They all hit the same queue, get picked up by an agent, and result in an action. State changes generate more events. The system can self-trigger in ways that, honestly, feel a little alive.
+Simply everything is an event. Atimer firing at 9am is an event, a Gmail webhook is an event, user typing in telegram is an event, they all hits the same queue, and gets picked up by an agent . State changes also generates more events and the system gets self-rigger.
+Multiple Agents, One Gateway
+The Gateway doesn’t manage a single agent. It routes to multiple isolated agents running at the same time:
+Gateway → Agent 1 (Research)
+        → Agent 2 (Writing)
+        → Agent 3 (Calendar)
+Each agent running has its own session, its own context, its own memory. They can pass messages to each other like the research agent gathers information, hands it to the writing agent to produce a draft. The Gateway coordinates it all.
+Conclusion
+The patterns that OpenClaw uses is the event queue, the agentic loop, the heartbeat scheduler, the separation of Gateway from Agent Runtime, Pi as the reasoning engine, skills injected selectively into context and it is not something just used by OpenClaw. They’re the patterns.which shows up in every serious agent being built right now.
+
+
+The NanoBanana version of above architecture:
+
+
+Margi Shah
+@MargiShah_18
+Exploring AI Agents and deep diving architectures till someone offers me a job.

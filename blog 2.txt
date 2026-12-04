@@ -1,0 +1,87 @@
+I Went Too Deep Into Claude Code's Architecture. Here's What I Found.
+Margi Shah
+@MargiShah_18
+·
+Apr 6
+
+Dozens of opinionated agent systems are now being shipped. While some people actively pursue autonomy, others remain wary. However, one project caught my attention not just because of its capabilities but also because of the way it was constructed.
+The speed, the breadth, and the sheer architectural ambition of Claude Code genuinely caught my attention. While everyone else in the world was still wrapping LLMs in chat interfaces, this team was shipping something that felt like a different kind of tool. So my curiousity let me do this : I went straight to the leaked repo and started reading.
+What I found wasn’t a chatbot with a CLI wrapper. It wasn’t even a “chat interface” in the way we’ve come to expect.
+Claude Code runs natively in your terminal using Ink which is a React renderer that draws real components directly in the shell, no Electron, no browser, no sandbox theater. That single decision changes everything. It means the system can talk directly to your filesystem, your running processes, your shell and that too without permission pop-ups, without sandbox escapes, without the usual safety theater. It has deep, intentional access, and it knows exactly how to use it.
+That’s why it doesn’t just answer questions and end the session like every other tool. It lives inside your machine. It operates with layered permissions, specialized tools, and architectural patterns most of us have never seen in a consumer-facing agent before.
+I spent way too many late nights tracing how they pulled this off at this scale, what permissions they chose to expose, which ones they deliberately gated, and how exactly the entire system is wired to move fast without falling apart.
+This post is everything I learned. If you want to understand why Claude Code feels so different and how to build something this powerful yourself continue reading.
+ For the runtime and schema validation Bun and typescript plus zod is  being utilized respectively. commander.js is for cli parsing and two completely separate feature flag system are being used one in at compile time and other one evaluated at runtime via growthBook. The compile time flags result in dead code elimination. If a feature flag is off at build time that code literally doesn't ship.
+The six-layer stack
+I believe Anthropic's fundamental Claude code architecture is insufficient for a deeper understanding.
+Here's is the detailed one to see how everything fits together.
+The entry level as it should be is really fast. So if you type claude -- version it prints the version and  exits before React or Ink or any of the heavy modules get loaded. That's why Claude Code starts instant instantly for simple commands.
+
+The application shell is the React/Ink terminal UI. it will manage your session state and renders what  you see on screen. This is also the place where state store lives.
+The conversation engine is the brain. It has two layers inside it: a session manager that owns your entire conversation history, and a turn loop that runs the actual agentic back-and-forth.
+Then comes conversation engine or a query engine which acts as a brain. It has two layers inside it. 
+A session manager that owns your entire conversation history.
+A turn loop that runs the actual agentic back and forth. 
+After that, there are three parallel systems. 
+services (API, LSP, MCP connections, OAuth, analytics) 
+the tool system (shell execution, file editing, search, web, sub-agents),
+the permission system (rules, hooks, OS sandbox, safety checks). 
+These don't run in sequence. Every single tool call touches all three.
+Now let's go deep. 
+You type: fix the bug in my auth module.
+That's just four words. Here's exactly what happens.
+The query engine: the two-layer brain
+Your message will not go straight to claude, it will hit the session manager first 
+The session manager is stateful, it will remain persistant across every message in your conversation. It holds the full message history, the file cache, the session ID, the model selection, and the abort signal. Before it sends anything to the API, it does three things: 
+assembles the system prompt, 
+processes your input (checking for slash commands and attachments),
+handles any unresolved permission request left hanging from a previous turn.
+Then it hands your message to the turn loop.
+The turn loop is a literally just a while(true) that keeps running until Claude stops requesting tools. 
+Let's see how the text : fix the bug in my auth module will be processed.
+First iteration:  The underlying model will receive your message plus project context and environmental info. It will then decide that it needs to read auth.ts before it can proceed further. So it returns a tool request, not an answer. The loop catches that and then executes the file read -> appends the result to the message history -> and sends everything back to model. 
+Second iteration: Model will now sees the file and finds the bug. It decides to edit the file, and returns another tool request. Loop catches it -> checks for permissions -> executes the edits -> appends the result.
+Third iteration: Model now sees that the edit was successful, the language server reports no new errors, and it returns with an explanation of what it fixed. It now finds no more tool requests are needed and finally the Loop exits.
+This is an asynchronous generator system. Every event, text, a tool request, result streams out the moment it has been arrived. That's why sometimes you see text appearing character by character . The async generator will yield each token as it comes in from the API. 
+The tool system: how Claude takes action
+Claude asked to read auth.ts. The request will arrive as a structured object containg a tool name and some input parameters. The tool system takes over.
+First it will perform some checks of request that whether it is Read Only? is it safe from concurrency issue? Moreover, if Claude asks to read five files at once then all these files will run in paralled which will be capped at a defined limit. Edits on file runs serially, not allowing two writes at the same time, which prevents Race Conditions.
+For reading the file, executer will do four things: 
+resolves the tool by name, 
+validates the input against the schema
+runs pre-execution hooks
+then checks permissions. 
+If everything clears, the tool runs. Post-execution hooks will run after. Then the result gets packaged as a message and appended to the conversation.
+The built-in tools cover a lot of things like:
+Shell execution with optional OS sandboxing, 
+File reading and editing with language server diagnostics, 
+Code search via ripgrep. 
+Web fetch and web search. 
+And the sub-agent tool, which generates a nested conversation loop with its own context, its own tools, its own permissions. 
+The multi-agent system is just a tool call.
+There's also a streaming execution mode. When it is enabled, tools don't wait for Claude's full response. The moment a tool request is complete in the stream, it starts executing. Claude is still generating text and the file read is already running. This makes Claude really fast.
+The permission pipeline: prevents things to run blindly
+Claude is about to edit auth.ts with write operation. So, it goes through the permission pipeline. This is honestly one of the more interesting parts of the architecture, because of what cannot be overridden no matter what your settings say.
+The pipeline checks things in order:
+The rules themselves are layered too. Organization policies override user settings, that override project settings, which override local settings, which override session rules. If your company IT locked something down, your personal config can't override it.
+Below the permission rules there's an OS-level sandbox. It restricts what tools can actually do at the system call level ,which filesystem paths are readable and writable, which network domains are reachable. When the sandbox is active, the system can relax some of the "always ask" rules for shell commands, because the sandbox is already doing the protection.
+The service layer: the specialized workers
+While all of that is happening, several services are already running in the background.
+The API service handles all communication with Claude. It builds the system prompt with cache-control scopes so repeated sections are not sent every call. It adds beta headers for extended context windows and fast mode. It selects the right endpoint like Anthropic direct, AWS Bedrock, Google Vertex, or custom. Then it streams the response event by event.
+There's a feature called beta header latching. Once a beta header is sent during your session, it stays on even if the triggering condition changes. This is purely to prevent the prompt cache from being invalidated mid-session, which would cost real money.
+The LSP (Language Standard Protocol) service talks to language servers running in the background, one per programming language. After Claude edits auth.ts, the LSP service picks up the diagnostics automatically. If there are type errors in the new code, that information feeds back to Claude on the next turn without you asking. It's a passive feedback loop. Claude sees lint errors the same way you would in VS Code.
+The MCP connection manager is how Claude Code extends itself. External tool servers addresses the Model Context Protocol. Claude Code connects to them and discovers their tools. It wraps each one in an internal format with a namespaced name and then merges them into the same tool pool as the built-ins.
+When your conversation gets long enough to fill the model context window, the compaction service would run. So this service summarizes earlier messages automatically and the conversation just keeps working. 
+State management: the dual store
+Claude Code has two completely separate state systems running at the same time, serving different purposes.
+The process-level singleton is a global object that lives for the lifetime of the process. It holds paths, session IDs, token counts, cost tracking, model config, telemetry meters, API state. Only mutated through dedicated setter functions. When you switch sessions, it fires a pub/sub notification.
+The React store is what drives the UI. It's a custom Flux-like store built on useSyncExternalStore. It holds your settings, the currently selected models for different contexts (main loop, compaction, agent tasks), the permission mode, all background tasks as a map of ID to state, connected MCP clients, plugin state, UI notifications.
+A sync bridge keeps them aligned. When the React store changes , say you switch models then the bridge writes it to user settings on disk, syncs it to the process singleton, clears any affected auth caches, and applies any config-driven environment variables.
+The reason they're split makes sense once you think about it. Process-level state needs to be accessible from code that has nothing to do with React : the tool system, the API service, the LSP service. React state is scoped to the UI and its lifecycle. Mixing them would mean either loading React into places it doesn't belong, or making the UI dependent on singletons that break testability. So they stay separate, with a bridge.
+The whole journey
+Your four words "fix the bug in my auth module " touched every single one of these layers.
+The session manager assembled context. The turn loop ran three iterations. The tool system then executed a file read and a file edit. The permission pipeline will check both. The LSP service will validate the result .The API service will stream everything back.The system prompt's dynamic half included your actual file paths and git status. The React store updated after each event. The process singleton tracked the token cost.
+
+Here is the architectural flow diagram for above flow 
+What gets me about Claude Code is that none of this is accidental complexity as Every layer is solving a real problem. The dual state exists because process-level globals and React-scoped reactivity are genuinely different problems. The layered permissions exist because a single bypass point is a security hole. The prompt cache boundary exists because re-processing the static half every turn is just wasteful.
+You might not agree with the selections, and many people will have different choices. However, it is obvious that they are choices rather than defaults. It's not as common as it seems.

@@ -1,0 +1,18 @@
+[submodule "openclaw"]
+	path = openclaw
+	url = https://github.com/openclaw/openclaw.git
+[submodule "hermes-agent"]
+	path = hermes-agent
+	url = https://github.com/nousresearch/hermes-agent
+[submodule "multica"]
+	path = multica
+	url = https://github.com/multica-ai/multica.git
+[submodule "paperclip"]
+	path = paperclip
+	url = https://github.com/paperclipai/paperclip.git
+[submodule "cabinet"]
+	path = cabinet
+	url = https://github.com/hilash/cabinet.git
+[submodule "agent_framework_study"]
+	path = agent_framework_study
+	url = https://github.com/Dowwie/agent_framework_study.git
